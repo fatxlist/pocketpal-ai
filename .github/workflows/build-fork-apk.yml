@@ -43,7 +43,7 @@ jobs:
         run: yarn typecheck
 
       - name: Run localApiServer tests
-        run: yarn test src/services/localApiServer
+        run: yarn test src/services/localApiServer --coverage=false
 
   build-android:
     needs: verify
