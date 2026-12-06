@@ -1,4 +1,4 @@
-import type {RNLlamaOAICompatibleMessage} from 'llama.rn';
+import type {RNLlamaOAICompatibleMessage, ToolCall} from 'llama.rn';
 
 import {
   ApiCompletionParams,
@@ -8,7 +8,7 @@ import {
 } from '../../utils/completionTypes';
 
 export const DEFAULT_MAX_TOKENS = 1024;
-export const MAX_TOKENS_LIMIT = 2048;
+export const MAX_TOKENS_LIMIT = 32768;
 
 export interface WireError {
   status: number;
@@ -17,13 +17,35 @@ export interface WireError {
   code: string;
 }
 
+export interface WireToolCall {
+  id: string;
+  type: 'function';
+  function: {
+    name: string;
+    arguments: string;
+  };
+}
+
+export interface WireToolCallDelta extends WireToolCall {
+  index: number;
+}
+
+export type WireMessage = RNLlamaOAICompatibleMessage & {
+  tool_calls?: ToolCall[];
+  tool_call_id?: string;
+  name?: string;
+};
+
 export interface ValidatedChat {
-  messages: RNLlamaOAICompatibleMessage[];
+  messages: WireMessage[];
   nPredict: number;
   stop: string[] | undefined;
   sampling: Partial<CompletionParams>;
   responseFormat: CompletionParams['response_format'] | undefined;
   enableThinking: boolean | undefined;
+  tools: Json[] | undefined;
+  toolChoice: 'none' | 'auto' | 'required' | undefined;
+  parallelToolCalls: boolean | undefined;
   stream: boolean;
   includeUsage: boolean;
 }
@@ -34,7 +56,7 @@ export type ValidatedChatRequest =
 
 type Json = Record<string, unknown>;
 
-const ROLES = new Set(['system', 'user', 'assistant']);
+const ROLES = new Set(['system', 'user', 'assistant', 'tool']);
 
 const SAMPLING_FIELDS: [string, keyof CompletionParams][] = [
   ['temperature', 'temperature'],
@@ -70,14 +92,6 @@ function invalid(message: string): never {
 }
 
 function rejectUnsupported(body: Json) {
-  if (
-    Array.isArray(body.tools) ? body.tools.length > 0 : isPresent(body.tools)
-  ) {
-    unsupported('tools');
-  }
-  if (isPresent(body.tool_choice) && body.tool_choice !== 'none') {
-    unsupported('tool_choice');
-  }
   if (isPresent(body.n) && body.n !== 1) {
     unsupported('n');
   }
@@ -86,7 +100,94 @@ function rejectUnsupported(body: Json) {
   }
 }
 
-function messageContent(content: unknown): string {
+function parseTools(raw: unknown): Json[] | undefined {
+  if (!isPresent(raw)) {
+    return undefined;
+  }
+  if (!Array.isArray(raw)) {
+    invalid('tools must be an array');
+  }
+  if (raw.length === 0) {
+    return undefined;
+  }
+  return raw.map(item => {
+    if (!isObject(item) || item.type !== 'function' || !isObject(item.function)) {
+      invalid('each tool must have type "function" and a function object');
+    }
+    const fn = item.function;
+    if (typeof fn.name !== 'string' || fn.name.trim().length === 0) {
+      invalid('each tool function needs a non-empty string name');
+    }
+    if (isPresent(fn.parameters) && !isObject(fn.parameters)) {
+      invalid('tool function.parameters must be an object');
+    }
+    return {
+      type: 'function',
+      function: {
+        name: fn.name.trim(),
+        ...(typeof fn.description === 'string'
+          ? {description: fn.description}
+          : {}),
+        ...(isObject(fn.parameters) ? {parameters: fn.parameters} : {}),
+        ...(typeof fn.strict === 'boolean' ? {strict: fn.strict} : {}),
+      },
+    };
+  });
+}
+
+function parseToolChoice(
+  raw: unknown,
+  tools: Json[] | undefined,
+): {
+  tools: Json[] | undefined;
+  toolChoice: 'none' | 'auto' | 'required' | undefined;
+} {
+  if (!isPresent(raw)) {
+    return {tools, toolChoice: undefined};
+  }
+  if (raw === 'none' || raw === 'auto') {
+    return {tools, toolChoice: tools ? raw : undefined};
+  }
+  if (raw === 'required') {
+    if (!tools || tools.length === 0) {
+      invalid('tool_choice "required" requires non-empty tools');
+    }
+    return {tools, toolChoice: 'required'};
+  }
+  if (isObject(raw) && raw.type === 'function' && isObject(raw.function)) {
+    const name =
+      typeof raw.function.name === 'string' ? raw.function.name.trim() : '';
+    if (!name) {
+      invalid('tool_choice function selector needs a non-empty name');
+    }
+    if (!tools || tools.length === 0) {
+      invalid('tool_choice function selector requires non-empty tools');
+    }
+    const matched = tools.find(t => (t.function as Json).name === name);
+    if (!matched) {
+      invalid(`tool_choice references unknown tool "${name}"`);
+    }
+    return {tools: [matched], toolChoice: 'required'};
+  }
+  invalid(
+    'tool_choice must be "none", "auto", "required", or a function selector',
+  );
+}
+
+function parseParallelToolCalls(raw: unknown): boolean | undefined {
+  if (!isPresent(raw)) {
+    return undefined;
+  }
+  if (typeof raw !== 'boolean') {
+    invalid('parallel_tool_calls must be a boolean');
+  }
+  return raw;
+}
+
+function messageContent(content: unknown, allowNull: boolean): string {
+  if (allowNull && (content === null || content === undefined)) {
+    return '';
+  }
   if (typeof content === 'string') {
     return content;
   }
@@ -106,17 +207,99 @@ function messageContent(content: unknown): string {
     .join('');
 }
 
-function toMessages(messages: unknown): RNLlamaOAICompatibleMessage[] {
+function parseAssistantToolCalls(
+  raw: unknown,
+  msgIndex: number,
+): ToolCall[] | undefined {
+  if (!isPresent(raw)) {
+    return undefined;
+  }
+  if (!Array.isArray(raw)) {
+    invalid('tool_calls must be an array');
+  }
+  if (raw.length === 0) {
+    return undefined;
+  }
+  return raw.map((tc, tcIndex) => {
+    if (
+      !isObject(tc) ||
+      (tc.type !== undefined && tc.type !== 'function') ||
+      !isObject(tc.function)
+    ) {
+      invalid('each tool_call must be a function call object');
+    }
+    const fn = tc.function;
+    if (typeof fn.name !== 'string' || fn.name.trim().length === 0) {
+      invalid('each tool_call function needs a non-empty string name');
+    }
+    let args: string;
+    if (typeof fn.arguments === 'string') {
+      args = fn.arguments;
+    } else if (isObject(fn.arguments)) {
+      args = JSON.stringify(fn.arguments);
+    } else if (!isPresent(fn.arguments)) {
+      args = '{}';
+    } else {
+      invalid('tool_calls function.arguments must be a string or object');
+    }
+    const id =
+      typeof tc.id === 'string' && tc.id.trim().length > 0
+        ? tc.id.trim()
+        : `call_hist_${msgIndex}_${tcIndex}`;
+    return {
+      id,
+      type: 'function' as const,
+      function: {name: fn.name.trim(), arguments: args},
+    };
+  });
+}
+
+function toMessages(messages: unknown): WireMessage[] {
   if (!Array.isArray(messages) || messages.length === 0) {
     invalid('messages must be a non-empty array');
   }
-  return messages.map(message => {
+  return messages.map((message, msgIndex) => {
     if (!isObject(message) || !ROLES.has(message.role as string)) {
-      invalid('each message needs a role of system, user or assistant');
+      invalid('each message needs a role of system, user, assistant or tool');
+    }
+    const role = message.role as string;
+    if (role === 'assistant') {
+      const msg: WireMessage = {
+        role,
+        content: messageContent(message.content, true),
+      };
+      if (
+        typeof message.reasoning_content === 'string' &&
+        message.reasoning_content.length > 0
+      ) {
+        msg.reasoning_content = message.reasoning_content;
+      }
+      const toolCalls = parseAssistantToolCalls(message.tool_calls, msgIndex);
+      if (toolCalls) {
+        msg.tool_calls = toolCalls;
+      }
+      return msg;
+    }
+    if (role === 'tool') {
+      if (
+        typeof message.tool_call_id !== 'string' ||
+        message.tool_call_id.trim().length === 0
+      ) {
+        invalid('tool messages need a non-empty tool_call_id');
+      }
+      const msg: WireMessage = {
+        role,
+        tool_call_id: message.tool_call_id.trim(),
+        content: messageContent(message.content, true),
+      };
+      if (typeof message.name === 'string' && message.name.trim().length > 0) {
+        msg.name = message.name.trim();
+      }
+      return msg;
     }
     return {
-      role: message.role as string,
-      content: messageContent(message.content),
+      role,
+      content: messageContent(message.content, false),
     };
   });
 }
@@ -186,6 +369,9 @@ export function validateChatRequest(body: unknown): ValidatedChatRequest {
       invalid('request body must be a JSON object');
     }
     rejectUnsupported(body);
+    const parsedTools = parseTools(body.tools);
+    const {tools, toolChoice} = parseToolChoice(body.tool_choice, parsedTools);
+    const parallelToolCalls = parseParallelToolCalls(body.parallel_tool_calls);
     const streamOptions = body.stream_options;
     return {
       ok: true,
@@ -198,6 +384,9 @@ export function validateChatRequest(body: unknown): ValidatedChatRequest {
           ? (body.response_format as CompletionParams['response_format'])
           : undefined,
         enableThinking: requestedThinking(body),
+        tools,
+        toolChoice,
+        parallelToolCalls,
         stream: body.stream === true,
         includeUsage:
           isObject(streamOptions) && streamOptions.include_usage === true,
@@ -245,6 +434,14 @@ export function buildChatParams(
       enable_thinking: enableThinking,
     };
   }
+  if (chat.tools && chat.tools.length > 0) {
+    apiParams.tools = chat.tools;
+    apiParams.jinja = true;
+    apiParams.parallel_tool_calls = chat.parallelToolCalls ?? true;
+    if (chat.toolChoice !== undefined) {
+      apiParams.tool_choice = chat.toolChoice;
+    }
+  }
   return apiParams;
 }
 
@@ -263,8 +460,54 @@ export function newCompletionIds(
   return {id: `chatcmpl-${random}`, created: Math.floor(now / 1000), model};
 }
 
-export function finishReason(result: CompletionResult): 'length' | 'stop' {
-  return result.stopped_limit || result.context_full ? 'length' : 'stop';
+export function normalizeToolCalls(
+  raw: ToolCall[] | undefined,
+  ids: CompletionIds,
+): WireToolCall[] {
+  if (!raw || raw.length === 0) {
+    return [];
+  }
+  const seed = ids.id.replace(/^chatcmpl-/, '');
+  return raw
+    .filter(
+      tc =>
+        typeof tc.function?.name === 'string' &&
+        tc.function.name.trim().length > 0,
+    )
+    .map((tc, index) => ({
+      id:
+        typeof tc.id === 'string' && tc.id.trim().length > 0
+          ? tc.id
+          : `call_${seed}_${index}`,
+      type: 'function' as const,
+      function: {
+        name: tc.function.name,
+        arguments:
+          typeof tc.function.arguments === 'string'
+            ? tc.function.arguments
+            : JSON.stringify(tc.function.arguments ?? {}),
+      },
+    }));
+}
+
+export function toToolCallDeltas(
+  toolCalls: WireToolCall[],
+): WireToolCallDelta[] {
+  return toolCalls.map((tc, index) => ({index, ...tc}));
+}
+
+export function finishReason(
+  result: CompletionResult,
+): 'length' | 'stop' | 'tool_calls' {
+  if (result.stopped_limit || result.context_full) {
+    return 'length';
+  }
+  const hasToolCalls = result.tool_calls?.some(
+    tc =>
+      typeof tc.function?.name === 'string' &&
+      tc.function.name.trim().length > 0,
+  );
+  return hasToolCalls ? 'tool_calls' : 'stop';
 }
 
 export function usageOf(result: CompletionResult) {
@@ -278,6 +521,9 @@ export function usageOf(result: CompletionResult) {
 }
 
 export function toCompletion(result: CompletionResult, ids: CompletionIds) {
+  const toolCalls = normalizeToolCalls(result.tool_calls, ids);
+  const rawContent = result.content ?? result.text;
+  const content = toolCalls.length > 0 && !rawContent ? null : rawContent;
   return {
     id: ids.id,
     object: 'chat.completion',
@@ -288,10 +534,11 @@ export function toCompletion(result: CompletionResult, ids: CompletionIds) {
         index: 0,
         message: {
           role: 'assistant',
-          content: result.content ?? result.text,
+          content,
           ...(result.reasoning_content
             ? {reasoning_content: result.reasoning_content}
             : {}),
+          ...(toolCalls.length > 0 ? {tool_calls: toolCalls} : {}),
         },
         finish_reason: finishReason(result),
       },
@@ -304,6 +551,7 @@ export interface ChunkDelta {
   role?: 'assistant';
   content?: string;
   reasoning_content?: string;
+  tool_calls?: WireToolCallDelta[];
 }
 
 export function toChunk(delta: ChunkDelta, ids: CompletionIds) {

@@ -222,9 +222,125 @@ describe('serveChatCompletion', () => {
   it('answers 400 before taking a lease for an invalid body', async () => {
     withLocalModel();
     const {channel, text} = makeChannel();
-    await serveChatCompletion(body({tools: [{type: 'function'}]}), channel);
+    await serveChatCompletion(body({n: 2}), channel);
     expect(statusOf(text())).toBe(400);
     expect(mockStore.acquireGeneration).not.toHaveBeenCalled();
+  });
+
+  it('forwards tools and returns tool_calls in non-stream mode', async () => {
+    const fake = withLocalModel();
+    const {channel, text} = makeChannel();
+    const tools = [{type: 'function', function: {name: 'ping'}}];
+    const served = serveChatCompletion(
+      body({tools, tool_choice: 'auto', parallel_tool_calls: false}),
+      channel,
+    );
+    await flush();
+    fake.settle({
+      content: '',
+      tool_calls: [
+        {id: 'tc_1', type: 'function', function: {name: 'ping', arguments: '{}'}},
+      ],
+    });
+    await served;
+
+    expect(fake.context.completion).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tools,
+        jinja: true,
+        tool_choice: 'auto',
+        parallel_tool_calls: false,
+      }),
+      undefined,
+    );
+    expect(statusOf(text())).toBe(200);
+    expect(jsonOf(text()).choices[0]).toEqual({
+      index: 0,
+      message: {
+        role: 'assistant',
+        content: null,
+        tool_calls: [
+          {id: 'tc_1', type: 'function', function: {name: 'ping', arguments: '{}'}},
+        ],
+      },
+      finish_reason: 'tool_calls',
+    });
+  });
+
+  it('streams tool_calls for a tool-call-only turn', async () => {
+    const fake = withLocalModel();
+    const {channel, text} = makeChannel();
+    const tools = [{type: 'function', function: {name: 'ping'}}];
+    const served = serveChatCompletion(body({tools, stream: true}), channel);
+    await flush();
+    fake.settle({
+      tool_calls: [
+        {id: 'tc_1', type: 'function', function: {name: 'ping', arguments: '{}'}},
+      ],
+    });
+    await served;
+
+    const frames = framesOf(text());
+    expect(frames.map(f => (f === '[DONE]' ? f : f.choices[0]))).toEqual([
+      {
+        index: 0,
+        delta: {
+          role: 'assistant',
+          tool_calls: [
+            {
+              index: 0,
+              id: 'tc_1',
+              type: 'function',
+              function: {name: 'ping', arguments: '{}'},
+            },
+          ],
+        },
+        finish_reason: null,
+      },
+      {index: 0, delta: {}, finish_reason: 'tool_calls'},
+      '[DONE]',
+    ]);
+  });
+
+  it('streams reasoning then tool_calls without repeating role', async () => {
+    const fake = withLocalModel();
+    const {channel, text} = makeChannel();
+    const tools = [{type: 'function', function: {name: 'ping'}}];
+    const served = serveChatCompletion(body({tools, stream: true}), channel);
+    await flush();
+    fake.emit({reasoning_content: 'thinking'});
+    fake.settle({
+      reasoning_content: 'thinking',
+      tool_calls: [
+        {id: 'tc_2', type: 'function', function: {name: 'ping', arguments: '{}'}},
+      ],
+    });
+    await served;
+
+    const frames = framesOf(text());
+    expect(frames.map(f => (f === '[DONE]' ? f : f.choices[0]))).toEqual([
+      {
+        index: 0,
+        delta: {role: 'assistant', reasoning_content: 'thinking'},
+        finish_reason: null,
+      },
+      {
+        index: 0,
+        delta: {
+          tool_calls: [
+            {
+              index: 0,
+              id: 'tc_2',
+              type: 'function',
+              function: {name: 'ping', arguments: '{}'},
+            },
+          ],
+        },
+        finish_reason: null,
+      },
+      {index: 0, delta: {}, finish_reason: 'tool_calls'},
+      '[DONE]',
+    ]);
   });
 
   it('answers 503 no_model when no model is loaded', async () => {

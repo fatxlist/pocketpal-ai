@@ -21,8 +21,11 @@ Web pages can't call the server, with or without a key: it sends no CORS headers
 
 | Field | Notes |
 |---|---|
-| `messages` | Required, non-empty. Roles `system`, `user` and `assistant`. Content is a string or an array of `text` parts. |
-| `max_tokens` / `max_completion_tokens` | Default 1024, capped at 2048. |
+| `messages` | Required, non-empty. Roles `system`, `user`, `assistant` (may include `tool_calls` and `null` `content`), and `tool` (`tool_call_id`, optional `name`). Content is a string or an array of `text` parts. |
+| `max_tokens` / `max_completion_tokens` | Default 1024, capped at 32768. |
+| `tools` | Array of OpenAI function tool definitions (`{type: "function", function: {name, description?, parameters?, strict?}}`). |
+| `tool_choice` | `"none"`, `"auto"`, `"required"`, or `{type: "function", function: {name}}`. |
+| `parallel_tool_calls` | Boolean (defaults to `true` when `tools` are provided). |
 | `stream` | `true` streams server-sent events. |
 | `stream_options.include_usage` | Adds token usage to the stream. |
 | `stop` | A string or an array of strings, added to the model's own stop words. |
@@ -41,13 +44,12 @@ Sampling, penalty and thinking fields you leave out use the app's **Chat Generat
 }
 ```
 
-With thinking on, reasoning counts against `max_tokens` and is returned in `reasoning_content`, separate from `content`. If reasoning uses the whole budget, `finish_reason` is `"length"` and `content` can be empty.
+With thinking on, reasoning counts against `max_tokens` and is returned in `reasoning_content`, separate from `content`. If reasoning uses the whole budget, `finish_reason` is `"length"` and `content` can be empty. When the model calls tools, `tool_calls` are returned on the assistant message (or streamed before the final chunk) with `finish_reason: "tool_calls"`.
 
 ## Not supported
 
 These are rejected with `400` instead of being silently ignored:
 
-- `tools`, or a `tool_choice` other than `none`
 - image, audio or any other non-text content parts
 - `n` other than 1
 - `logprobs: true`

@@ -27,9 +27,11 @@ import {
   CompletionIds,
   errorBody,
   newCompletionIds,
+  normalizeToolCalls,
   toChunk,
   toCompletion,
   toFinalChunk,
+  toToolCallDeltas,
   validateChatRequest,
   WireError,
 } from './wire';
@@ -138,6 +140,15 @@ async function completeStreaming(
     const result = await lease.engine.completion(params, onChunk);
     if (!lease.signal.aborted) {
       sendDeltas(result);
+      const toolCalls = normalizeToolCalls(result.tool_calls, ids);
+      if (toolCalls.length > 0) {
+        const delta: ChunkDelta = {
+          ...(roleSent ? {} : {role: 'assistant'}),
+          tool_calls: toToolCallDeltas(toolCalls),
+        };
+        roleSent = true;
+        send(toChunk(delta, ids));
+      }
       send(toFinalChunk(result, ids, includeUsage));
       writeSseData(channel, SSE_DONE);
       return;

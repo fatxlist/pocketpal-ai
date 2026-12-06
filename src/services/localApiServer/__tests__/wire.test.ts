@@ -160,9 +160,85 @@ describe('validateChatRequest and buildChatParams', () => {
     ).toBe(true);
   });
 
+  it('maps tools, tool_choice, parallel_tool_calls and enables jinja', () => {
+    const tools = [
+      {
+        type: 'function',
+        function: {
+          name: 'read_file',
+          description: 'Read a file',
+          parameters: {type: 'object', properties: {path: {type: 'string'}}},
+        },
+      },
+      {
+        type: 'function',
+        function: {name: 'list_dir'},
+      },
+    ];
+    const auto = mapped({...user, tools, tool_choice: 'auto'});
+    expect(auto.params.tools).toEqual(tools);
+    expect(auto.params.jinja).toBe(true);
+    expect(auto.params.parallel_tool_calls).toBe(true);
+    expect(auto.params.tool_choice).toBe('auto');
+
+    const targeted = mapped({
+      ...user,
+      tools,
+      tool_choice: {type: 'function', function: {name: 'read_file'}},
+      parallel_tool_calls: false,
+    });
+    expect(targeted.params.tools).toEqual([tools[0]]);
+    expect(targeted.params.tool_choice).toBe('required');
+    expect(targeted.params.parallel_tool_calls).toBe(false);
+  });
+
+  it('validates assistant tool_calls and tool role messages in history', () => {
+    const {params} = mapped({
+      messages: [
+        {role: 'user', content: 'hi'},
+        {
+          role: 'assistant',
+          content: null,
+          reasoning_content: 'let me check',
+          tool_calls: [
+            {
+              type: 'function',
+              function: {name: 'read_file', arguments: {path: 'a.txt'}},
+            },
+          ],
+        },
+        {
+          role: 'tool',
+          tool_call_id: 'call_hist_1_0',
+          name: 'read_file',
+          content: 'ok',
+        },
+      ],
+    });
+    expect(params.messages).toEqual([
+      {role: 'user', content: 'hi'},
+      {
+        role: 'assistant',
+        content: '',
+        reasoning_content: 'let me check',
+        tool_calls: [
+          {
+            id: 'call_hist_1_0',
+            type: 'function',
+            function: {name: 'read_file', arguments: '{"path":"a.txt"}'},
+          },
+        ],
+      },
+      {
+        role: 'tool',
+        tool_call_id: 'call_hist_1_0',
+        name: 'read_file',
+        content: 'ok',
+      },
+    ]);
+  });
+
   it.each([
-    [{tools: [{type: 'function'}]}, 'tools'],
-    [{tool_choice: 'auto'}, 'tool_choice'],
     [{n: 2}, 'n'],
     [{logprobs: true}, 'logprobs'],
     [
@@ -186,7 +262,19 @@ describe('validateChatRequest and buildChatParams', () => {
     ['a non-object body', []],
     ['missing messages', {}],
     ['empty messages', {messages: []}],
-    ['an unknown role', {messages: [{role: 'tool', content: 'x'}]}],
+    ['an unknown role', {messages: [{role: 'bogus', content: 'x'}]}],
+    ['tool message without tool_call_id', {messages: [{role: 'tool', content: 'x'}]}],
+    ['invalid tools type', {...user, tools: 'nope'}],
+    ['tool without function name', {...user, tools: [{type: 'function', function: {}}]}],
+    ['tool_choice required without tools', {...user, tool_choice: 'required'}],
+    [
+      'tool_choice referencing unknown tool',
+      {
+        ...user,
+        tools: [{type: 'function', function: {name: 'a'}}],
+        tool_choice: {type: 'function', function: {name: 'b'}},
+      },
+    ],
     ['non-string content', {messages: [{role: 'user', content: 3}]}],
     ['a non-numeric temperature', {...user, temperature: 'hot'}],
     ['a non-string stop', {...user, stop: [1]}],
@@ -233,12 +321,54 @@ describe('response shapes', () => {
   it.each([
     [{stopped_limit: 1}, 'length'],
     [{context_full: true}, 'length'],
+    [
+      {
+        stopped_limit: 1,
+        tool_calls: [{type: 'function', function: {name: 'f', arguments: '{}'}}],
+      },
+      'length',
+    ],
+    [
+      {
+        tool_calls: [{type: 'function', function: {name: 'f', arguments: '{}'}}],
+      },
+      'tool_calls',
+    ],
     [{stopped_word: '</s>'}, 'stop'],
   ])('reports finish_reason for %j', (fields, reason) => {
     expect(
       toCompletion({text: '', content: '', ...fields}, ids).choices[0]
         .finish_reason,
     ).toBe(reason);
+  });
+
+  it('builds tool_calls with synthetic id backfill and null empty content', () => {
+    expect(
+      toCompletion(
+        {
+          text: '',
+          content: '',
+          tool_calls: [
+            {type: 'function', function: {name: 'ping', arguments: '{"x":1}'}},
+          ],
+        },
+        ids,
+      ).choices[0],
+    ).toEqual({
+      index: 0,
+      message: {
+        role: 'assistant',
+        content: null,
+        tool_calls: [
+          {
+            id: 'call_x_0',
+            type: 'function',
+            function: {name: 'ping', arguments: '{"x":1}'},
+          },
+        ],
+      },
+      finish_reason: 'tool_calls',
+    });
   });
 
   it('builds chunks and a final chunk with optional usage', () => {
