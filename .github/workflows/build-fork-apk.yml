@@ -51,6 +51,12 @@ jobs:
       - name: Restore enriched-markdown native assets
         run: INIT_CWD="$GITHUB_WORKSPACE" node node_modules/react-native-enriched-markdown/postinstall.mjs
 
+      - name: Lint, typecheck and test localApiServer
+        run: |
+          yarn lint
+          yarn typecheck
+          yarn test src/services/localApiServer src/store/__tests__/LocalApiServerStore.test.ts --coverage=false
+
       - name: Cache llama.rn native build tree
         uses: actions/cache@v4
         with:

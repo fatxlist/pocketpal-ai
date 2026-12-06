@@ -702,4 +702,17 @@ describe('LocalApiServerStore lifecycle', () => {
     expect(store.lanAddress).toBeUndefined();
     expect(store.baseUrl).toBe('http://127.0.0.1:8080/v1');
   });
+
+  it('disables model auto-release while running and re-enables on stop', async () => {
+    mockModelStore.disableAutoRelease.mockClear();
+    mockModelStore.enableAutoRelease.mockClear();
+    await startRunning();
+    expect(mockModelStore.disableAutoRelease).toHaveBeenCalledWith(
+      'local-api-server',
+    );
+    store.setEnabled(false);
+    expect(mockModelStore.enableAutoRelease).toHaveBeenCalledWith(
+      'local-api-server',
+    );
+  });
 });

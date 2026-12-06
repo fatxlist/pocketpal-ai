@@ -1,3 +1,29 @@
+diff --git a/node_modules/llama.rn/android/src/main/CMakeLists.txt b/node_modules/llama.rn/android/src/main/CMakeLists.txt
+index 0000000..1111111 100644
+--- a/node_modules/llama.rn/android/src/main/CMakeLists.txt
++++ b/node_modules/llama.rn/android/src/main/CMakeLists.txt
+@@ -156,7 +156,7 @@ if (ANDROID_ABI AND ANDROID_ABI STREQUAL "arm64-v8a")
+     build_rnllama_jni("rnllama_jni_v8_2" "rnllama_v8_2" "arm" "-march=armv8.2-a")
+     build_rnllama_jni("rnllama_jni_v8_2_dotprod" "rnllama_v8_2_dotprod" "arm" "-march=armv8.2-a+dotprod")
+     build_rnllama_jni("rnllama_jni_v8_2_i8mm" "rnllama_v8_2_i8mm" "arm" "-march=armv8.2-a+i8mm")
+-    build_rnllama_jni("rnllama_jni_v8_2_dotprod_i8mm" "rnllama_v8_2_dotprod_i8mm" "arm" "-march=armv8.2-a+dotprod+i8mm")
++    build_rnllama_jni("rnllama_jni_v8_2_dotprod_i8mm" "rnllama_v8_2_dotprod_i8mm" "arm" "-march=armv9-a+dotprod+i8mm+fp16+bf16+sve+sve2;-mtune=cortex-x4")
+     build_rnllama_jni("rnllama_jni_v8_2_dotprod_i8mm_hexagon_opencl" "rnllama_v8_2_dotprod_i8mm_hexagon_opencl" "arm" "-march=armv8.2-a+dotprod+i8mm")
+ 
+     # https://github.com/ggerganov/llama.cpp/blob/master/docs/android.md#cross-compile-using-android-ndk
+diff --git a/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt b/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt
+index 0000000..1111111 100644
+--- a/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt
++++ b/node_modules/llama.rn/android/src/main/rnllama/CMakeLists.txt
+@@ -232,7 +232,7 @@ if (ANDROID_ABI AND ANDROID_ABI STREQUAL "arm64-v8a")
+     build_rnllama_library("rnllama_v8_2" "arm" "-march=armv8.2-a")
+     build_rnllama_library("rnllama_v8_2_dotprod" "arm" "-march=armv8.2-a+dotprod")
+     build_rnllama_library("rnllama_v8_2_i8mm" "arm" "-march=armv8.2-a+i8mm")
+-    build_rnllama_library("rnllama_v8_2_dotprod_i8mm" "arm" "-march=armv8.2-a+dotprod+i8mm")
++    build_rnllama_library("rnllama_v8_2_dotprod_i8mm" "arm" "-march=armv9-a+dotprod+i8mm+fp16+bf16+sve+sve2;-mtune=cortex-x4")
+     build_rnllama_library("rnllama_v8_2_dotprod_i8mm_hexagon_opencl" "arm" "-march=armv8.2-a+dotprod+i8mm")
+ 
+ elseif (ANDROID_ABI AND ANDROID_ABI STREQUAL "x86_64")
 diff --git a/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java b/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
 index da47b6c..974f9bf 100644
 --- a/node_modules/llama.rn/android/src/main/java/com/rnllama/RNLlama.java
@@ -883,7 +909,62 @@ index acc77f1..7182824 100644
      // Disable parallel mode first (cleans up slot_manager)
      disableParallelMode();
  
-@@ -605,6 +634,7 @@ bool llama_rn_context::loadModel(common_params &params_)
+@@ -579,6 +608,54 @@ bool llama_rn_context::loadModel(common_params &params_)
+     // defaults must be resolved just as the upstream CLI parser resolves them.
+     // In particular, n_threads_batch=-1 means "inherit n_threads"; passing -1
+     // to ggml_threadpool_new underflows its worker count.
++#if defined(__ANDROID__)
++    {
++        long freqs[32] = {};
++        int cpu_count = 0;
++        long min_freq = -1;
++        long max_freq = -1;
++        for (int cpu = 0; cpu < 32; ++cpu) {
++            char path[96];
++            std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", cpu);
++            std::ifstream f(path);
++            long khz = 0;
++            if (!(f >> khz) || khz <= 0) {
++                break;
++            }
++            freqs[cpu] = khz;
++            cpu_count = cpu + 1;
++            min_freq = (min_freq < 0) ? khz : std::min(min_freq, khz);
++            max_freq = (max_freq < 0) ? khz : std::max(max_freq, khz);
++        }
++        if (cpu_count > 0 && max_freq > min_freq) {
++            int perf_count = 0;
++            for (int i = 0; i < cpu_count; ++i) {
++                if (freqs[i] > min_freq) {
++                    ++perf_count;
++                }
++            }
++            if (perf_count >= 2) {
++                if (!params.cpuparams.mask_valid && params.cpuparams.n_threads > 0 && params.cpuparams.n_threads <= perf_count) {
++                    params.cpuparams.mask_valid = true;
++                    for (int i = 0; i < cpu_count && i < GGML_MAX_N_THREADS; ++i) {
++                        params.cpuparams.cpumask[i] = (freqs[i] > min_freq);
++                    }
++                }
++                if (params.cpuparams_batch.n_threads <= 0) {
++                    params.cpuparams_batch.n_threads = std::max(params.cpuparams.n_threads, perf_count);
++                }
++                if (!params.cpuparams_batch.mask_valid && params.cpuparams_batch.n_threads > 0 && params.cpuparams_batch.n_threads <= perf_count) {
++                    params.cpuparams_batch.mask_valid = true;
++                    for (int i = 0; i < cpu_count && i < GGML_MAX_N_THREADS; ++i) {
++                        params.cpuparams_batch.cpumask[i] = (freqs[i] > min_freq);
++                    }
++                }
++                LOG_INFO("Android perf-core affinity: perf_cores=%d, n_threads=%d, n_threads_batch=%d, mask_valid=%d",
++                    perf_count, params.cpuparams.n_threads, params.cpuparams_batch.n_threads, params.cpuparams.mask_valid ? 1 : 0);
++            }
++        }
++    }
++#endif
+     postprocess_cpu_params(params.cpuparams);
+     postprocess_cpu_params(params.cpuparams_batch, &params.cpuparams);
+ 
+@@ -605,6 +682,7 @@ bool llama_rn_context::loadModel(common_params &params_)
          }
          return false;
      }
@@ -891,7 +972,7 @@ index acc77f1..7182824 100644
      default_samplers = params.sampling.samplers;
      {
          const llama_vocab * vocab = llama_model_get_vocab(model);
-@@ -765,7 +795,13 @@ llama_context * llama_rn_context::createMTPDraftContext(const common_params &par
+@@ -765,7 +843,13 @@ llama_context * llama_rn_context::createMTPDraftContext(const common_params &par
          cparams.ctx_other = ctx;
      }
  

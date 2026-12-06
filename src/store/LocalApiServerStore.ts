@@ -13,11 +13,16 @@ import {
   MAX_ADMITTED_REQUESTS,
   OpenConnection,
 } from '../services/localApiServer';
+import {
+  holdLocalApiService,
+  releaseLocalApiService,
+} from '../services/localApiServer/foregroundService';
 import {isPlusUnlocked} from '../services/plus/gate';
 import NativeHardwareInfo from '../specs/NativeHardwareInfo';
 import {modelStore} from './ModelStore';
 
 const KEYCHAIN_SERVICE = 'local_api_server_key';
+const AUTO_RELEASE_REASON = 'local-api-server';
 const LOOPBACK_HOST = '127.0.0.1';
 const ALL_INTERFACES_HOST = '0.0.0.0';
 
@@ -235,6 +240,8 @@ class LocalApiServerStore {
     this.epoch += 1;
     this.status = 'stopped';
     this.apiKey = undefined;
+    releaseLocalApiService();
+    modelStore.enableAutoRelease(AUTO_RELEASE_REASON);
     const listener = this.listener;
     this.listener = undefined;
     listener?.close();
@@ -256,6 +263,8 @@ class LocalApiServerStore {
       runInAction(() => {
         this.status = 'running';
       });
+      modelStore.disableAutoRelease(AUTO_RELEASE_REASON);
+      void holdLocalApiService(this.port);
     });
     listener.on('error', (error: Error | string) =>
       this.fail(epoch, toListenError(error)),
@@ -279,6 +288,8 @@ class LocalApiServerStore {
     if (epoch !== this.epoch) {
       return;
     }
+    releaseLocalApiService();
+    modelStore.enableAutoRelease(AUTO_RELEASE_REASON);
     runInAction(() => {
       this.status = 'failed';
       this.lastError = error;
