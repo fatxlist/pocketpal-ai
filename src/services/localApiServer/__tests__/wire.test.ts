@@ -324,9 +324,7 @@ describe('response shapes', () => {
     });
   });
 
-  it.each<
-    [Partial<CompletionResult>, 'length' | 'stop' | 'tool_calls']
-  >([
+  it.each<[Partial<CompletionResult>, 'length' | 'stop' | 'tool_calls']>([
     [{stopped_limit: 1}, 'length'],
     [{context_full: true}, 'length'],
     [
