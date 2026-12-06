@@ -264,7 +264,7 @@ class LocalApiServerStore {
         this.status = 'running';
       });
       modelStore.disableAutoRelease(AUTO_RELEASE_REASON);
-      void holdLocalApiService(this.port);
+      holdLocalApiService(this.port);
     });
     listener.on('error', (error: Error | string) =>
       this.fail(epoch, toListenError(error)),

@@ -8,7 +8,7 @@ export interface Spec extends TurboModule {
 
 const NativeLocalApiService: Spec | null =
   Platform.OS === 'android'
-    ? TurboModuleRegistry.get<Spec>('LocalApiServiceModule')
+    ? TurboModuleRegistry.get<Spec>('LocalApiServiceModule') ?? null
     : null;
 
 export default NativeLocalApiService;
