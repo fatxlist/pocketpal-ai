@@ -239,7 +239,11 @@ describe('serveChatCompletion', () => {
     fake.settle({
       content: '',
       tool_calls: [
-        {id: 'tc_1', type: 'function', function: {name: 'ping', arguments: '{}'}},
+        {
+          id: 'tc_1',
+          type: 'function',
+          function: {name: 'ping', arguments: '{}'},
+        },
       ],
     });
     await served;
@@ -260,7 +264,11 @@ describe('serveChatCompletion', () => {
         role: 'assistant',
         content: null,
         tool_calls: [
-          {id: 'tc_1', type: 'function', function: {name: 'ping', arguments: '{}'}},
+          {
+            id: 'tc_1',
+            type: 'function',
+            function: {name: 'ping', arguments: '{}'},
+          },
         ],
       },
       finish_reason: 'tool_calls',
@@ -275,7 +283,11 @@ describe('serveChatCompletion', () => {
     await flush();
     fake.settle({
       tool_calls: [
-        {id: 'tc_1', type: 'function', function: {name: 'ping', arguments: '{}'}},
+        {
+          id: 'tc_1',
+          type: 'function',
+          function: {name: 'ping', arguments: '{}'},
+        },
       ],
     });
     await served;
@@ -312,7 +324,11 @@ describe('serveChatCompletion', () => {
     fake.settle({
       reasoning_content: 'thinking',
       tool_calls: [
-        {id: 'tc_2', type: 'function', function: {name: 'ping', arguments: '{}'}},
+        {
+          id: 'tc_2',
+          type: 'function',
+          function: {name: 'ping', arguments: '{}'},
+        },
       ],
     });
     await served;

@@ -111,7 +111,11 @@ function parseTools(raw: unknown): Json[] | undefined {
     return undefined;
   }
   return raw.map(item => {
-    if (!isObject(item) || item.type !== 'function' || !isObject(item.function)) {
+    if (
+      !isObject(item) ||
+      item.type !== 'function' ||
+      !isObject(item.function)
+    ) {
       invalid('each tool must have type "function" and a function object');
     }
     const fn = item.function;

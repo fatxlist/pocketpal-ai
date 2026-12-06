@@ -263,9 +263,15 @@ describe('validateChatRequest and buildChatParams', () => {
     ['missing messages', {}],
     ['empty messages', {messages: []}],
     ['an unknown role', {messages: [{role: 'bogus', content: 'x'}]}],
-    ['tool message without tool_call_id', {messages: [{role: 'tool', content: 'x'}]}],
+    [
+      'tool message without tool_call_id',
+      {messages: [{role: 'tool', content: 'x'}]},
+    ],
     ['invalid tools type', {...user, tools: 'nope'}],
-    ['tool without function name', {...user, tools: [{type: 'function', function: {}}]}],
+    [
+      'tool without function name',
+      {...user, tools: [{type: 'function', function: {}}]},
+    ],
     ['tool_choice required without tools', {...user, tool_choice: 'required'}],
     [
       'tool_choice referencing unknown tool',
@@ -324,13 +330,17 @@ describe('response shapes', () => {
     [
       {
         stopped_limit: 1,
-        tool_calls: [{type: 'function', function: {name: 'f', arguments: '{}'}}],
+        tool_calls: [
+          {type: 'function', function: {name: 'f', arguments: '{}'}},
+        ],
       },
       'length',
     ],
     [
       {
-        tool_calls: [{type: 'function', function: {name: 'f', arguments: '{}'}}],
+        tool_calls: [
+          {type: 'function', function: {name: 'f', arguments: '{}'}},
+        ],
       },
       'tool_calls',
     ],
